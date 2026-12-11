@@ -97,7 +97,9 @@ yaf_ws_top <- function(phrase,
 
     data.frame(
       phrase = purrr::map_chr(res_list, "phrase"),
-      count = as.numeric(purrr::map_chr(res_list, "count")),
+      count = purrr::map_dbl(res_list, function(item) {
+        as.numeric(item[["count"]] %||% NA_real_)
+      }),
       source_phrase = p # Временная метка
     )
   }
