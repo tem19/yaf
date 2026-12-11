@@ -29,6 +29,37 @@ test_that("yaf_ws_top отправляет запрос в новом форма
                                count = c(200, 100)))
 })
 
+test_that("yaf_ws_top сохраняет фразы без частотности", {
+  mock_env()
+  phrases_seen <- character()
+  httr2::local_mocked_responses(function(req) {
+    p <- req$body$data$phrase
+    phrases_seen <<- c(phrases_seen, p)
+    results <- switch(p,
+      "первая маска" = list(
+        list(phrase = "с частотностью", count = "10"),
+        list(phrase = "без частотности")
+      ),
+      "вторая маска" = list(list(phrase = "редкая фраза", count = 2)),
+      "с частотностью" = list(list(phrase = "вложенная фраза", count = NULL)),
+      stop("Неожиданный запрос: ", p)
+    )
+    body <- jsonlite::toJSON(list(results = results), auto_unbox = TRUE, null = "null")
+    httr2::response(headers = list("Content-Type" = "application/json"),
+                    body = charToRaw(body))
+  })
+
+  res <- suppressMessages(yaf_ws_top(c("первая маска", "вторая маска"),
+                                     api_key = "key", folder_id = "folder",
+                                     depth_limit = 5))
+
+  expect_identical(phrases_seen, c("первая маска", "вторая маска", "с частотностью"))
+  expect_identical(res, data.frame(
+    phrase = c("с частотностью", "редкая фраза", "без частотности", "вложенная фраза"),
+    count = c(10, 2, NA_real_, NA_real_)
+  ))
+})
+
 test_that("yaf_ws_top: ошибка API", {
   mock_env()
   httr2::local_mocked_responses(function(req) {

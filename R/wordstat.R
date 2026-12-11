@@ -128,21 +128,20 @@ yaf_ws_top <- function(phrase,
 
     if (length(res_list) == 0) return(NULL)
 
-    # Ответ Wordstat иногда приходит с неполными строками: без phrase или
-    # без count. Такие строки пропускаем, а не роняем всю выгрузку.
-    has_fields <- vapply(res_list, function(x) {
-      !is.null(x$phrase) && !is.null(x$count)
-    }, logical(1))
-    skipped <- sum(!has_fields)
+    # Сохраняем фразы с неизвестной частотностью, пропускаем строки без фразы.
+    has_phrase <- vapply(res_list, function(x) !is.null(x[["phrase"]]), logical(1))
+    skipped <- sum(!has_phrase)
     if (skipped > 0) {
-      cli::cli_warn("\u041F\u0440\u043E\u043F\u0443\u0449\u0435\u043D\u043E \u0441\u0442\u0440\u043E\u043A Wordstat \u0431\u0435\u0437 phrase \u0438\u043B\u0438 count: {skipped}.")
+      cli::cli_warn("\u041F\u0440\u043E\u043F\u0443\u0449\u0435\u043D\u043E \u0441\u0442\u0440\u043E\u043A Wordstat \u0431\u0435\u0437 phrase: {skipped}.")
     }
-    res_list <- res_list[has_fields]
+    res_list <- res_list[has_phrase]
     if (length(res_list) == 0) return(NULL)
 
     data.frame(
-      phrase = vapply(res_list, function(x) as.character(x$phrase), character(1)),
-      count = as.numeric(vapply(res_list, function(x) as.character(x$count), character(1))),
+      phrase = vapply(res_list, function(x) as.character(x[["phrase"]]), character(1)),
+      count = vapply(res_list, function(x) {
+        as.numeric(x[["count"]] %||% NA_real_)
+      }, numeric(1)),
       source_phrase = p # Временная метка
     )
   }
