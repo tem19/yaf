@@ -6,7 +6,7 @@ output:
 
 # yaf <img src="man/figures/logo.png" align="right" height="139"/>
 
-Пакет `yaf` (Yandex Direct API Functions) предназначен для простой и быстрой выгрузки статистики из API Яндекс.Директа напрямую в R. Пакет берет на себя все сложности с авторизацией, обработкой JSON-ответов и автоматическим преобразованием типов данных.
+Пакет `yaf` (Yandex Direct API Functions) помогает работать с Яндекс Директом, ПромоСтраницами и Вордстатом из R. Он загружает статистику, преобразует ответы API в таблицы и позволяет управлять рекламой в Директе.
 
 ## Требования
 
@@ -23,7 +23,7 @@ remotes::install_github("tem19/yaf")
 
 ## Авторизация и безопасность
 
-Для работы с API Яндекс Директа пакет использует официальный протокол OAuth2.
+Для Директа и ПромоСтраниц пакет использует общий OAuth-токен Яндекса. Если токен был получен только для Директа, один раз обновите его через `yaf_get_token("ваш_логин")`, чтобы добавить право `promopages:api`.
 
 ### Как это работает:
 
@@ -37,11 +37,7 @@ remotes::install_github("tem19/yaf")
 
 ### Где хранится токен?
 
-Токен сохраняется локально на вашем компьютере в специальную системную папку. Пакет автоматически определяет путь в зависимости от операционной системы:
-
--   macOS: `~/Library/Application Support/yaf/`
-
--   Windows: `C:\Users\ИмяПользователя\AppData\Local\yaf\config\`
+Пакет сохраняет токен в файле `<логин>.rds` вне проекта. Расположение папки зависит от системы и настроек R.
 
 При каждом следующем запуске пакет будет сам искать токен в этой папке. Вам не придется проходить авторизацию повторно, пока срок действия токена не истечет (обычно 1 год).
 
@@ -247,6 +243,53 @@ kw <- yaf_api_get(
 )
 attr(kw, "units")
 ```
+
+# Работа с API ПромоСтраниц
+
+Для [доступа к ПромоСтраницам](https://yandex.ru/dev/promopages-api/doc/ru/concepts/promo-access) используйте логин, которому доступен рекламный кабинет. Сначала получите список кабинетов и выберите нужный по столбцам `name` и `publisherId`.
+
+```r
+library(yaf)
+login <- "your_yandex_login"
+clients <- yaf_pp_get_clients(login)
+clients[, c("publisherId", "name", "canRead", "canWrite", "isDeleted")]
+```
+
+В примере ниже замените `"id_кабинета"` на строковый ID из таблицы `clients`. Для баланса можно указать несколько ID вектором.
+
+```r
+publisher_id <- "id_кабинета"
+balance <- yaf_pp_get_balance(login, publisher_ids = publisher_id)
+campaigns <- yaf_pp_get_campaigns(login, publisher_id)
+articles <- yaf_pp_get_publications(login, publisher_id)
+covers <- yaf_pp_get_previews(login, publisher_id)
+```
+
+Кампании, публикации и обложки можно отфильтровать аргументом `campaign_ids`. При `raw = TRUE` функция `yaf_pp_get_campaigns()` возвращает исходные кампании вместе с публикациями и обложками.
+
+## Статистика по дням
+
+`yaf_pp_get_report()` заказывает отчёт и ждёт его готовности. По умолчанию в отчёт попадают все кампании за последние семь полных дней по Москве. Для одного дня укажите одинаковые `date_from` и `date_to`.
+
+```r
+day <- as.Date(Sys.time(), tz = "Europe/Moscow") - 1L
+stats <- yaf_pp_get_report(
+  login, publisher_id,
+  date_from = day, date_to = day,
+  report_type = "publications", traffic_source = "total"
+)
+
+# Добавим названия публикаций с учётом кампании
+result <- dplyr::left_join(
+  stats, articles[, c("publisherId", "campaignId", "publicationId", "title")],
+  by = c("publisherId", "campaignId", "publicationId")
+)
+```
+
+- `report_type` задаёт детализацию по кампаниям (`"campaigns"`, по умолчанию), публикациям (`"publications"`) или обложкам (`"previews"`).
+- `traffic_source` выбирает все источники (`"total"`, по умолчанию), Поиск (`"ya_search"`) или РСЯ (`"rsya"`).
+- `mskDate` имеет тип `Date`, а `budget` содержит расход без НДС. [Описание показателей в справке Яндекса](https://yandex.ru/dev/promopages-api/doc/ru/reference/get-reports).
+- `attr(stats, "report_id")` возвращает ID отчёта. Если для выбранного кабинета нет кампаний, функция возвращает пустую таблицу без создания отчёта.
 
 # Работа с API Wordstat  
 ## yaf_ws_top() - сбор топовых запросов из Вордстата  
