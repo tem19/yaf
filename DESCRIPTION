@@ -1,12 +1,13 @@
 Package: yaf
 Title: Yandex Direct API Functions
-Version: 0.11.0
+Version: 0.12.0
 Authors@R: 
     person("Artem", "Rogozhin", , "tem19@live.ru", role = c("aut", "cre"))
-Description: Functions for the Yandex Direct API v5 and the Wordstat API:
-    statistics reports, campaigns, ad groups, ads, keywords, bid modifiers,
-    negative keyword sets, regions, change tracking and a strategy learning
-    check. Handles OAuth tokens, batching, pagination and retries.
+Description: Functions for the Yandex Direct v5, PromoPages and Wordstat APIs.
+    Retrieve statistics, campaigns, publications, previews, account balances
+    and search queries. Manage Direct ads, ad groups and keywords, track
+    changes and check strategy learning. Handles OAuth tokens, batching,
+    pagination and retries.
 License: MIT + file LICENSE
 Encoding: UTF-8
 Roxygen: list(markdown = TRUE)
