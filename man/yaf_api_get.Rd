@@ -15,7 +15,8 @@ yaf_api_get(
   max_retries = 5,
   progress = interactive(),
   token = NULL,
-  timeout = yaf_default_timeout()
+  timeout = yaf_default_timeout(),
+  version = "v5"
 )
 }
 \arguments{
@@ -44,13 +45,15 @@ yaf_api_get(
 \item{token}{OAuth-токен. Если NULL, читается через get_yaf_token().}
 
 \item{timeout}{Таймаут одного HTTP-запроса в секундах.}
+
+\item{version}{Версия API в адресе запроса. По умолчанию "v5".}
 }
 \value{
 Список объектов в том виде, в каком их вернул API. Атрибут
 "units" — баллы после последнего запроса, "requests" — число запросов.
 }
 \description{
-Выполняет метод get любого сервиса API v5: разбивает id на батчи,
+Выполняет метод get сервиса API v5 или v501. Разбивает id на батчи,
 проходит все страницы через LimitedBy, повторяет запрос при временных
 ошибках. При неустранимой ошибке останавливается (класс yaf_api_error),
 неполный результат не возвращается.
