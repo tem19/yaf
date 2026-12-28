@@ -245,6 +245,57 @@ remotes::install_github("tem19/yaf")
 
     regions <- yaf_get_regions("your_yandex_login")
 
+## Интересы и нацеливание на аудиторию в РСЯ
+
+[Пример для ЕПК](inst/examples/audiences.R) работает с имитацией API v501.
+После установки пакета его можно запустить без рекламного кабинета и токена.
+
+``` r
+library(yaf)
+source(system.file("examples", "audiences.R", package = "yaf"), local = TRUE)
+
+# Посмотрим дерево и привязки, которые уже есть в тестовой группе.
+api <- audience_fixture()
+httr2::with_mocked_responses(api$request, {
+  tree <- yaf_get_audience_interests("demo", token = "test-token")
+  print(subset(tree, InterestType == "SHORT_TERM", select = c(Id, InterestKey, Name)))
+  targets <- yaf_get_audience_targets("demo", adgroup_ids = "9001", token = "test-token")
+  lists <- yaf_get_retargeting_lists("demo", token = "test-token")
+  print(merge(targets, lists[c("Id", "Name")], by.x = "RetargetingListId", by.y = "Id"))
+})
+
+# Выберем интерес из справочника и дважды выполним один и тот же сценарий.
+air <- tree$Id[tree$InterestType == "SHORT_TERM" & tree$InterestKey == "2499001182"]
+audience_example(api, ids = air)
+audience_example(api, ids = air)
+api$log[endsWith(api$log, ".add")]
+# [1] "retargetinglists.add" "audiencetargets.add"
+```
+
+У группы `9001` остаётся приостановленная привязка к условию `6999`.
+При первом запуске `yaf_add_retargeting_lists()` создаёт условие `7001`,
+а `yaf_add_audience_targets()` добавляет привязку `8001`. После каждого
+`add` пример перечитывает объект. При повторном запуске достаточно чтения.
+
+- Для краткосрочных интересов используйте `interest_type = "SHORT_TERM"`
+  в `yaf_get_audience_interests()`. В единственное правило `ANY` включите
+  от 1 до 10 разных интересов. Для `ExternalId` берите готовый `Id`
+  (`102499001182`). В нём уже есть префикс. Несколько правил объединяются
+  через «И».
+- Пример сравнивает `Type`, оператор и набор ID в `Rules`. Перед привязкой
+  он проверяет `IsAvailable == "YES"`, разрешение на нацеливание в `Scope`
+  и явное наличие `UNIFIED_AD_GROUP` в `AvailableForTargetsInAdGroupTypes$Items`.
+  В тестовом ответе этот тип задан специально. При отсутствии подтверждения
+  пример выводит причину и пропускает привязку.
+- Пара `AdGroupId` и `RetargetingListId` проверяется во всех состояниях,
+  включая `SUSPENDED`. Ставка `ContextBid` в миллионных долях валюты и
+  приоритет `StrategyPriority` отправляются только по явному указанию.
+- Обе функции записи возвращают `Id`, `Errors` и `Warnings` по каждому объекту.
+  При ошибке запроса `e$partial_results` содержит завершённые части,
+  `e$batch_indices` — позиции сбойной части. При `yaf_write_unknown` сначала
+  сверьте состояние через `get`. Если сверка не подтверждает результат,
+  пример останавливается без повторной записи.
+
 ## Отслеживание изменений в аккаунте
 
 Сервис `changes` API Директа сообщает, какие объекты изменились после

@@ -3,8 +3,9 @@
 #' Один запрос к любому методу любого сервиса. Для изменяющих методов
 #' (add, update, delete, moderate...) сетевые ошибки и HTTP 5xx не
 #' повторяются: запрос мог выполниться, и повтор создал бы дубли.
-#' Временные ошибки API (коды 52, 506, 1000-1002) повторяются всегда:
-#' при них запрос не выполнен.
+#' При явном временном отказе API (коды 52, 506, 1000-1002) запрос
+#' повторяется. При потере ответа на запись возникает ошибка
+#' `yaf_write_unknown`, подкласс `yaf_api_error`.
 #'
 #' @param login Логин в Яндексе.
 #' @param service Сервис API, например "campaigns".
@@ -50,9 +51,7 @@ yaf_api_call <- function(login, service, method, params = list(), version = "v5"
 #' @keywords internal
 yaf_action_results <- function(results) {
   data.frame(
-    Id = vapply(results, function(r) {
-      if (is.null(r$Id)) NA_character_ else as.character(r$Id)
-    }, character(1)),
+    Id = vapply(results, function(r) yaf_id_text(r$Id), character(1)),
     Errors = vapply(results, function(r) yaf_format_notifications(r$Errors), character(1)),
     Warnings = vapply(results, function(r) yaf_format_notifications(r$Warnings), character(1)),
     stringsAsFactors = FALSE
@@ -67,14 +66,31 @@ yaf_format_notifications <- function(x) {
   }, ""), collapse = "; ")
 }
 
+# Неполный массив нельзя надёжно сопоставить с объектами исходной части.
+yaf_add_batch_results <- function(results, size, service, token) {
+  if (!is.list(results) || !is.null(names(results)) || length(results) != size) {
+    stop(yaf_write_unknown(service, "\u041d\u0435\u0442 \u043f\u043e\u043b\u043d\u043e\u0433\u043e \u043c\u0430\u0441\u0441\u0438\u0432\u0430 AddResults"))
+  }
+  rows <- tryCatch(yaf_action_results(results), error = function(e) NULL)
+  # В отличие от стандартного ActionResult у AdImages вместо Id есть AdImageHash.
+  if (is.null(rows) || (service != "adimages" &&
+      any(is.na(rows$Errors) & (is.na(rows$Id) | !nzchar(rows$Id))))) {
+    stop(yaf_write_unknown(service, "\u041d\u0435\u043a\u043e\u0440\u0440\u0435\u043a\u0442\u043d\u044b\u0439 \u044d\u043b\u0435\u043c\u0435\u043d\u0442 AddResults"))
+  }
+  rows$Errors <- yaf_redact_token(rows$Errors, token)
+  rows$Warnings <- yaf_redact_token(rows$Warnings, token)
+  rows
+}
 
 #' Метод add любого сервиса с батчами
 #'
-#' Режет items на батчи по лимиту сервиса и отправляет их по очереди.
-#' Ошибки отдельных объектов не останавливают выполнение: они в колонке
-#' Errors. Ошибка всего запроса (авторизация, баллы, сеть) — останавливает
-#' с классом yaf_api_error; объекты из уже отправленных батчей при этом
-#' остаются созданными.
+#' Отправляет объекты частями по лимиту сервиса. Ошибки отдельных объектов
+#' попадают в колонку `Errors`. При ошибке всего запроса выполнение прерывается.
+#' В условии `yaf_api_error` поле `partial_results` содержит результаты
+#' завершённых частей, а `batch_indices` — позиции объектов сбойной части
+#' во входном списке (с единицы). Последующие части не отправлены.
+#' При потере ответа или неполном `AddResults` ошибка также имеет класс
+#' `yaf_write_unknown`. Перед повторной записью сверьте состояние через get.
 #'
 #' @inheritParams yaf_api_call
 #' @param items Список объектов для создания (Add-структуры API).
@@ -91,12 +107,20 @@ yaf_api_add <- function(login, service, items, field, batch_size = 1000,
   out <- yaf_action_results(list())
   units <- yaf_parse_units(NULL)
   if (length(items) == 0) return(structure(out, units = units))
+  token <- token %||% get_yaf_token(login)
   batches <- unname(split(items, ceiling(seq_along(items) / batch_size)))
   for (batch in batches) {
-    res <- yaf_api_call(login, service, "add", stats::setNames(list(unname(batch)), field),
-                        version = version, max_retries = max_retries,
-                        token = token, timeout = timeout)
-    out <- rbind(out, yaf_action_results(res$AddResults))
+    rows <- tryCatch({
+      res <- yaf_api_call(login, service, "add", stats::setNames(list(unname(batch)), field),
+                          version = version, max_retries = max_retries,
+                          token = token, timeout = timeout)
+      yaf_add_batch_results(res[["AddResults"]], length(batch), service, token)
+    }, yaf_api_error = function(e) {
+      e$partial_results <- structure(out, units = units)
+      e$batch_indices <- nrow(out) + seq_along(batch)
+      stop(e)
+    })
+    out <- rbind(out, rows)
     units <- attr(res, "units")
   }
   structure(out, units = units)

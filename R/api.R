@@ -18,6 +18,14 @@
 #' @keywords internal
 yaf_sleep <- function(seconds) Sys.sleep(seconds)
 
+# Текст ошибок сервера и HTTP-клиента может содержать заголовок Authorization.
+yaf_redact_token <- function(text, token) {
+  if (!is.character(token) || length(token) != 1L || is.na(token) || !nzchar(token)) {
+    return(text)
+  }
+  gsub(token, "[REDACTED]", text, fixed = TRUE)
+}
+
 #' Ошибка API с кодом
 #'
 #' Создаёт условие класса yaf_api_error, чтобы ошибки API можно было
@@ -37,6 +45,17 @@ yaf_api_error <- function(message, code = NA_integer_, service = NA_character_,
     list(message = message, call = NULL, code = code,
          service = service, request_id = request_id)
   )
+}
+
+# Для сверки через get отличаем потерю ответа от явного отказа Директа.
+yaf_write_unknown <- function(service, reason) {
+  err <- yaf_api_error(
+    sprintf("[%s] %s. \u0420\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442 \u0437\u0430\u043f\u0438\u0441\u0438 \u043d\u0435\u0438\u0437\u0432\u0435\u0441\u0442\u0435\u043d. \u041f\u0435\u0440\u0435\u0434 \u043f\u043e\u0432\u0442\u043e\u0440\u043e\u043c \u0432\u044b\u043f\u043e\u043b\u043d\u0438\u0442\u0435 get.",
+            service, reason),
+    service = service
+  )
+  class(err) <- c("yaf_write_unknown", class(err))
+  err
 }
 
 #' Разбор заголовка Units: "потрачено/осталось/лимит"
@@ -67,6 +86,13 @@ yaf_default_timeout <- function() {
   t <- getOption("yaf.timeout", Sys.getenv("YAF_TIMEOUT", "60"))
   t <- suppressWarnings(as.numeric(t))
   if (length(t) != 1L || is.na(t) || t <= 0) 60 else t
+}
+
+# jsonlite с bigint_as_char оставляет точно представимые числа в double.
+# Не переводим их в экспоненциальную запись даже при изменённом options(scipen).
+yaf_id_text <- function(id) {
+  if (is.null(id)) return(NA_character_)
+  if (is.numeric(id) && !inherits(id, "integer64")) sprintf("%.0f", id) else as.character(id)
 }
 
 #' Приведение Id к строкам без потери точности
@@ -148,6 +174,7 @@ yaf_api_request <- function(login, service, body, token,
                             version = "v5", retry_network = TRUE,
                             timeout = yaf_default_timeout()) {
   yaf_check_login(login)
+  protect_write <- !retry_network && !identical(body$method, "get")
   attempt <- 0L
 
   repeat {
@@ -168,19 +195,27 @@ yaf_api_request <- function(login, service, body, token,
     )
 
     retry_reason <- NULL
+    code <- NA_integer_
+    request_id <- NA_character_
 
     if (inherits(resp, "error")) {
-      retry_reason <- paste("\u0421\u0435\u0442\u0435\u0432\u0430\u044F \u043E\u0448\u0438\u0431\u043A\u0430:", conditionMessage(resp))
-      if (!retry_network) {
-        stop(yaf_api_error(sprintf("[%s] %s. \u0417\u0430\u043F\u0440\u043E\u0441 \u043D\u0435 \u043F\u043E\u0432\u0442\u043E\u0440\u044F\u0435\u0442\u0441\u044F: \u043E\u043D \u043C\u043E\u0433 \u0432\u044B\u043F\u043E\u043B\u043D\u0438\u0442\u044C\u0441\u044F",
-                                   service, retry_reason), service = service))
-      }
+      retry_reason <- paste("\u0421\u0435\u0442\u0435\u0432\u0430\u044f \u043e\u0448\u0438\u0431\u043a\u0430:", yaf_redact_token(conditionMessage(resp), token))
+      if (protect_write) stop(yaf_write_unknown(service, retry_reason))
+      if (!retry_network) stop(yaf_api_error(retry_reason, service = service))
     } else {
       status <- httr2::resp_status(resp)
+      if (protect_write && (status == 408 || status >= 500)) {
+        stop(yaf_write_unknown(service, paste("HTTP", status)))
+      }
       parsed <- tryCatch(httr2::resp_body_json(resp, bigint_as_char = TRUE),
                          error = function(e) NULL)
+      if (!is.list(parsed)) parsed <- NULL
       err <- parsed$error
-
+      if (!is.list(err) || !length(err)) err <- NULL
+      if (protect_write && status < 400 &&
+          (status != 200 || (is.null(err) && !is.list(parsed$result)))) {
+        stop(yaf_write_unknown(service, paste("HTTP", status, "\u0431\u0435\u0437 \u0440\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442\u0430")))
+      }
       if (!is.null(err)) {
         # error_code может отсутствовать или быть нечисловым: не роняем разбор
         code <- tryCatch(
@@ -195,23 +230,23 @@ yaf_api_request <- function(login, service, body, token,
         if (identical(code, 53L)) {
           msg <- paste0(msg, " \u041F\u0435\u0440\u0435\u0432\u044B\u043F\u0443\u0441\u0442\u0438\u0442\u0435 \u0442\u043E\u043A\u0435\u043D: yaf_get_token('", login, "').")
         }
+        msg <- yaf_redact_token(msg, token)
         retry_api <- !is.na(code) && code %in% retry_codes
         # HTTP 5xx может прийти с неретраибельным кодом: для чтения это
         # временный сбой, для записи повтор опасен.
         retry_http <- !retry_api && status >= 500 && isTRUE(retry_network)
+        request_id <- yaf_redact_token(err$request_id %||% NA_character_, token)
         if (!retry_api && !retry_http) {
-          stop(yaf_api_error(msg, code, service, err$request_id %||% NA_character_))
+          stop(yaf_api_error(msg, code, service, request_id))
         }
         retry_reason <- msg
       } else if (status >= 500) {
         retry_reason <- paste("HTTP", status)
-        if (!retry_network) {
-          stop(yaf_api_error(sprintf("[%s] %s. \u0417\u0430\u043F\u0440\u043E\u0441 \u043D\u0435 \u043F\u043E\u0432\u0442\u043E\u0440\u044F\u0435\u0442\u0441\u044F: \u043E\u043D \u043C\u043E\u0433 \u0432\u044B\u043F\u043E\u043B\u043D\u0438\u0442\u044C\u0441\u044F",
-                                     service, retry_reason), service = service))
-        }
-      } else if (status != 200 || is.null(parsed)) {
+        if (!retry_network) stop(yaf_api_error(retry_reason, service = service))
+      } else if (status != 200 || is.null(parsed$result)) {
         stop(yaf_api_error(
-          sprintf("[%s] HTTP %s: %s", service, status, httr2::resp_body_string(resp)),
+          sprintf("[%s] HTTP %s: %s", service, status,
+                  yaf_redact_token(httr2::resp_body_string(resp), token)),
           service = service
         ))
       } else {
@@ -226,22 +261,21 @@ yaf_api_request <- function(login, service, body, token,
       stop(yaf_api_error(
         sprintf("[%s] \u0417\u0430\u043F\u0440\u043E\u0441 \u043D\u0435 \u0432\u044B\u043F\u043E\u043B\u043D\u0435\u043D \u0437\u0430 %d \u043F\u043E\u043F\u044B\u0442\u043E\u043A. \u041F\u043E\u0441\u043B\u0435\u0434\u043D\u044F\u044F \u043E\u0448\u0438\u0431\u043A\u0430: %s",
                 service, attempt, retry_reason),
-        service = service
+        code = code, service = service, request_id = request_id
       ))
     }
 
     wait <- min(2^(attempt - 1), 60)
     # Текст ошибки API подставляем как значение: cli не должен
     # интерпретировать фигурные скобки из ответа провайдера
-    cli::cli_inform(c("!" = paste0(retry_reason, " \u041F\u043E\u0432\u0442\u043E\u0440 \u0447\u0435\u0440\u0435\u0437 ", wait,
-                                   " \u0441\u0435\u043A. (\u043F\u043E\u043F\u044B\u0442\u043A\u0430 ", attempt, "/", max_retries, ")")))
+    cli::cli_inform(c("!" = "{retry_reason} \u041F\u043E\u0432\u0442\u043E\u0440 \u0447\u0435\u0440\u0435\u0437 {wait} \u0441\u0435\u043A. (\u043F\u043E\u043F\u044B\u0442\u043A\u0430 {attempt}/{max_retries})"))
     yaf_sleep(wait)
   }
 }
 
 #' Универсальный get-запрос к API Яндекс Директа
 #'
-#' Выполняет метод get любого сервиса API v5: разбивает id на батчи,
+#' Выполняет метод get сервиса API v5 или v501. Разбивает id на батчи,
 #' проходит все страницы через LimitedBy, повторяет запрос при временных
 #' ошибках. При неустранимой ошибке останавливается (класс yaf_api_error),
 #' неполный результат не возвращается.
@@ -261,6 +295,7 @@ yaf_api_request <- function(login, service, body, token,
 #' @param progress Показывать прогресс-бар.
 #' @param token OAuth-токен. Если NULL, читается через get_yaf_token().
 #' @param timeout Таймаут одного HTTP-запроса в секундах.
+#' @param version Версия API в адресе запроса. По умолчанию "v5".
 #'
 #' @return Список объектов в том виде, в каком их вернул API. Атрибут
 #'   "units" — баллы после последнего запроса, "requests" — число запросов.
@@ -279,7 +314,7 @@ yaf_api_get <- function(login, service, params = list(),
                         batch_ids = NULL, batch_field = "CampaignIds",
                         batch_size = 10, page_limit = 10000,
                         max_retries = 5, progress = interactive(),
-                        token = NULL, timeout = yaf_default_timeout()) {
+                        token = NULL, timeout = yaf_default_timeout(), version = "v5") {
   token <- token %||% get_yaf_token(login)
   params <- yaf_prepare_params(params)
 
@@ -311,7 +346,7 @@ yaf_api_get <- function(login, service, params = list(),
       p$Page <- list(Limit = page_limit, Offset = offset)
 
       res <- yaf_api_request(login, service, list(method = "get", params = p),
-                             token, max_retries, timeout = timeout)
+                             token, max_retries, version = version, timeout = timeout)
       n_requests <- n_requests + 1L
       units <- res$units
 
@@ -323,10 +358,11 @@ yaf_api_get <- function(login, service, params = list(),
       limited_by <- res$result$LimitedBy
       if (is.null(limited_by)) break
       # LimitedBy — новый Offset. Если он не растёт, API зациклит выдачу.
-      if (length(limited_by) != 1L || is.na(limited_by) || limited_by <= offset) {
+      if (!is.numeric(limited_by) || length(limited_by) != 1L || !is.finite(limited_by) ||
+          limited_by != trunc(limited_by) || limited_by <= offset) {
         stop(yaf_api_error(
           sprintf("[%s] \u041F\u0430\u0433\u0438\u043D\u0430\u0446\u0438\u044F \u043D\u0435 \u043F\u0440\u043E\u0434\u0432\u0438\u0433\u0430\u0435\u0442\u0441\u044F: LimitedBy = %s \u043F\u0440\u0438 Offset = %s.",
-                  service, paste(limited_by, collapse = ","), offset),
+                  service, yaf_redact_token(paste(limited_by, collapse = ","), token), offset),
           service = service
         ))
       }
